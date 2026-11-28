@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	lexical "github.com/scmbr/smart-search/internal/application/lexical"
@@ -24,7 +25,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -34,6 +35,7 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("api", flag.ContinueOnError)
 	address := flags.String("listen", "127.0.0.1:8080", "loopback HTTP address")
+	container := flags.Bool("container-listen", false, "allow 0.0.0.0 inside an isolated container network")
 	options := searchruntime.Options{}
 	nameCatalog := flags.String("name-catalog", "", "compact snapshot-bound name catalog")
 	flags.StringVar(&options.Corpus, "vector-corpus", "", "enable hybrid using a versioned corpus; cached embeddings by default")
@@ -43,7 +45,8 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	host, _, err := net.SplitHostPort(*address)
-	if flags.NArg() != 0 || err != nil || (host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback())) {
+	loopback := host == "localhost" || net.ParseIP(host).IsLoopback()
+	if flags.NArg() != 0 || err != nil || (!loopback && !(*container && host == "0.0.0.0")) {
 		return errors.New("listen must be a loopback host:port")
 	}
 	if err := options.Validate(); err != nil {

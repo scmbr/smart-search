@@ -1,0 +1,104 @@
+name: smart-search-deploy
+
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: smart_search
+      POSTGRES_USER: smart_search
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [data]
+    mem_limit: 1g
+    shm_size: 128mb
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smart_search -d smart_search"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ingest.geoip.downloader.enabled: "false"
+      node.store.allow_mmap: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    networks: [data]
+    mem_limit: 2g
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 36
+      start_period: 30s
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      target: backend
+    command: ["-container-listen", "-listen", "0.0.0.0:8080", "-name-catalog", "/artifacts/name-catalog.json", "-vector-corpus", "/artifacts/vector-corpus.json", "-parser-mode", "replay"]
+    environment:
+      POSTGRES_DSN: "postgres://smart_search:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/smart_search?sslmode=disable&options=-c%20max_parallel_workers_per_gather%3D0%20-c%20jit%3Doff"
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      OPENAI_LIVE_ENABLED: "false"
+    volumes:
+      - ./artifacts:/artifacts:ro
+      - type: bind
+        source: ./data/catalog.xml
+        target: /catalog/catalog.xml
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [data, web]
+    mem_limit: 2g
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health/ready"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 90s
+
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+      target: web
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-softstore-hack.ru}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [web]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  data:
+    internal: true
+  web:
+
+volumes:
+  postgres-data:
+  elasticsearch-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,10 @@
+{$SITE_ADDRESS:softstore-hack.ru} {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+	handle {
+		root * /srv
+		file_server
+	}
+}
